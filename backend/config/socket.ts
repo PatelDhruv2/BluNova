@@ -4,6 +4,7 @@ import { PrismaClient } from "@prisma/client"
 import { redisClient } from "./redis.js"
 import jwt from "jsonwebtoken"
 import dotenv from "dotenv"
+import { publishModerationJob, startModerationResultsConsumer } from "./kafka.js"
 dotenv.config()
 
 const JWT_SECRET = process.env.JWT_SECRET!
@@ -35,28 +36,33 @@ export const setupSocket = (server: http.Server) => {
 
   const io = new Server(server, {
     cors: {
-      origin: "http://localhost:5173",
+      origin: process.env.FRONTEND_URL || "http://localhost:5173",
       methods: ["GET", "POST"],
       credentials: true
+    }
+  })
+
+  void startModerationResultsConsumer(io).catch((error) => {
+    console.error("Failed to start chat moderation result consumer:", error)
+  })
+
+  io.use((socket, next) => {
+    const token = socket.handshake.auth?.token
+    if (typeof token !== "string" || !token) {
+      return next(new Error("Authentication token is missing"))
+    }
+
+    try {
+      socket.data.user = jwt.verify(token, JWT_SECRET)
+      next()
+    } catch {
+      next(new Error("Invalid or expired authentication token"))
     }
   })
 
   io.on("connection", (socket) => {
 
     console.log("✅ User connected:", socket.id)
-
-    // JWT Authentication
-    const token = socket.handshake.auth.token
-    console.log("Socket auth token:", token)
-
-    try {
-      const decoded = jwt.verify(token, JWT_SECRET)
-      socket.data.user = decoded
-    } catch (err) {
-      console.log("❌ Invalid token. Disconnecting...")
-      socket.disconnect()
-      return
-    }
 
     // Track which stream user is inside
     let currentStreamId: string | null = null
@@ -72,6 +78,8 @@ export const setupSocket = (server: http.Server) => {
         socket.join(streamId)
 
         await safeIncr(`stream:viewers:${streamId}`)
+        const count = Number(await redisClient.get(`stream:viewers:${streamId}`) || 0)
+        io.to(streamId).emit("viewer_count", count)
 
         socket.to(streamId).emit("user-joined", socket.id)
 
@@ -86,6 +94,8 @@ export const setupSocket = (server: http.Server) => {
         socket.leave(currentStreamId)
 
         await safeDecr(`stream:viewers:${currentStreamId}`)
+        const count = Number(await redisClient.get(`stream:viewers:${currentStreamId}`) || 0)
+        io.to(currentStreamId).emit("viewer_count", count)
 
         socket.to(currentStreamId).emit("user-left", socket.id)
 
@@ -115,11 +125,21 @@ export const setupSocket = (server: http.Server) => {
           JSON.stringify(savedMessage)
         )
 
-        io.to(streamId).emit("receive-message", {
+        const chatMessage = {
           id: savedMessage.id,
+          streamId,
           user: savedMessage.user,
           message: savedMessage.message,
-          time: savedMessage.createdAt
+          time: savedMessage.createdAt,
+          moderationStatus: "pending" as const,
+        }
+
+        // Show messages immediately while moderation happens asynchronously in Kafka.
+        io.to(streamId).emit("receive-message", chatMessage)
+        await publishModerationJob({
+          id: savedMessage.id,
+          streamId,
+          message: savedMessage.message,
         })
 
       } catch (error) {
@@ -136,6 +156,8 @@ export const setupSocket = (server: http.Server) => {
 
       if (currentStreamId) {
         await safeDecr(`stream:viewers:${currentStreamId}`)
+        const count = Number(await redisClient.get(`stream:viewers:${currentStreamId}`) || 0)
+        io.to(currentStreamId).emit("viewer_count", count)
         socket.to(currentStreamId).emit("user-left", socket.id)
       }
     })

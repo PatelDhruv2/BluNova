@@ -3,9 +3,9 @@ import dotenv from "dotenv";
 import cors from "cors";
 import cookieParser from "cookie-parser";
 import http from "http";
-import uploadRouter from "./routes/uploadroute";
-import authRouter from "./routes/authRoutes";
-import streamRouter from "./routes/streamRoute";
+import uploadRouter from "./routes/uploadroute.js";
+import authRouter from "./routes/authRoutes.js";
+import streamRouter from "./routes/streamRoute.js";
 import { setupSocket } from "./config/socket";
 
 dotenv.config();

@@ -4,8 +4,13 @@ import Hls from "hls.js";
 import { io, Socket } from "socket.io-client";
 
 interface ChatMessage {
+  id: string;
+  streamId?: string;
   user: string;
   message: string;
+  time?: string;
+  moderated?: boolean;
+  moderationStatus?: "pending" | "approved" | "blocked";
 }
 
 const USER_COLORS = [
@@ -104,11 +109,17 @@ const StreamViewer: React.FC = () => {
   useEffect(() => {
     if (!streamId) return;
 
-    const socket: Socket = io("http://127.0.0.1:3000", {
+    const jwtCookie = document.cookie
+      .split(";")
+      .map((cookie) => cookie.trim())
+      .find((cookie) => cookie.startsWith("jwt="))
+      ?.slice("jwt=".length);
+
+    const socket: Socket = io("http://localhost:3000", {
       withCredentials: true,
-      transports: ["websocket"],
+      transports: ["websocket", "polling"],
       auth: {
-        token: document.cookie.split("=")[1],
+        token: jwtCookie ? decodeURIComponent(jwtCookie) : undefined,
       },
     });
 
@@ -120,15 +131,36 @@ const StreamViewer: React.FC = () => {
     });
 
     socket.on("receive-message", (data: ChatMessage) => {
-      setMessages((prev) => [...prev, data]);
+      setMessages((prev) =>
+        prev.some((message) => message.id === data.id) ? prev : [...prev, data]
+      );
     });
 
     socket.on("viewer_count", (count: number) => {
       setViewerCount(count);
     });
 
-    socket.on("leave-stream", (count: number) => {
-      setViewerCount(count);
+    socket.on(
+      "message-moderated",
+      (result: { id: string; status: "approved" | "blocked"; message?: string }) => {
+        setMessages((prev) =>
+          prev.map((item) =>
+            item.id === result.id
+              ? {
+                  ...item,
+                  moderationStatus: result.status,
+                  ...(result.status === "blocked"
+                    ? { message: result.message || "Deleted by mod", moderated: true }
+                    : {}),
+                }
+              : item
+          )
+        );
+      }
+    );
+
+    socket.on("connect_error", (error) => {
+      console.error("Socket connection error:", error.message);
     });
 
     socket.on("disconnect", () => {
