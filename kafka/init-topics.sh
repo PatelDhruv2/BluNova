@@ -4,7 +4,7 @@ set -eu
 bootstrap_server="kafka:19092"
 topics_cli="/opt/kafka/bin/kafka-topics.sh"
 
-for topic in chat-moderation chat-moderation-results; do
+for topic in chat-moderation chat-moderation-results chat-summary chat-summary-results; do
   if "$topics_cli" --bootstrap-server "$bootstrap_server" --list | grep -Fxq "$topic"; then
     partition_count=$("$topics_cli" --bootstrap-server "$bootstrap_server" --describe --topic "$topic" \
       | sed -n 's/.*PartitionCount: \([0-9][0-9]*\).*/\1/p' | head -n 1)

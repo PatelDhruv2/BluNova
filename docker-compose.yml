@@ -46,10 +46,13 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
+    deploy:
+      replicas: 4
+    env_file:
+      - ./backend/.env
     environment:
       KAFKA_BROKERS: kafka:19092
-      OPENAI_MODERATION_MODEL: omni-moderation-latest
-      OPENAI_API_KEY: ${OPENAI_API_KEY:?Set OPENAI_API_KEY in backend/.env}
+      OPENAI_MODEL: gpt-6-luna
     depends_on:
       kafka-init:
         condition: service_completed_successfully

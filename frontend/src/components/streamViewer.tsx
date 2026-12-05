@@ -36,6 +36,13 @@ const StreamViewer: React.FC = () => {
   const [streamUrl, setStreamUrl] = useState<string | null>(null);
   const [message, setMessage] = useState<string>("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [summary, setSummary] = useState<string | null>(null);
+  const [summaryVisible, setSummaryVisible] = useState(false);
+  const [summaryLoading, setSummaryLoading] = useState(false);
+  const [summaryDirty, setSummaryDirty] = useState(false);
+  const [summaryError, setSummaryError] = useState<string | null>(null);
+  const summaryAbortRef = useRef<AbortController | null>(null);
+  const summaryRef = useRef<string | null>(null);
 
   // Store username → color mapping
   const userColors = useRef<{ [key: string]: string }>({});
@@ -103,6 +110,65 @@ const StreamViewer: React.FC = () => {
     fetchMessages();
   }, [streamId]);
 
+  useEffect(() => {
+    summaryRef.current = null;
+    setSummary(null);
+    setSummaryVisible(false);
+    setSummaryLoading(false);
+    setSummaryDirty(false);
+    setSummaryError(null);
+    return () => summaryAbortRef.current?.abort();
+  }, [streamId]);
+
+  const generateSummary = async () => {
+    if (!streamId) return;
+
+    const controller = new AbortController();
+    summaryAbortRef.current = controller;
+    setSummaryLoading(true);
+    setSummaryError(null);
+
+    try {
+      const response = await fetch(`http://localhost:3000/stream/${streamId}/summary`, {
+        method: "POST",
+        credentials: "include",
+        signal: controller.signal,
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Could not generate the summary");
+
+      setSummary(data.summary);
+      summaryRef.current = data.summary;
+      setSummaryDirty(false);
+    } catch (error) {
+      if (error instanceof Error && error.name === "AbortError") return;
+      setSummaryError(error instanceof Error ? error.message : "Could not generate the summary");
+    } finally {
+      if (summaryAbortRef.current === controller) {
+        summaryAbortRef.current = null;
+        setSummaryLoading(false);
+      }
+    }
+  };
+
+  const toggleSummary = () => {
+    if (summaryLoading) {
+      summaryAbortRef.current?.abort();
+      summaryAbortRef.current = null;
+      setSummaryLoading(false);
+      setSummaryVisible(false);
+      return;
+    }
+
+    if (summaryVisible) {
+      setSummaryVisible(false);
+      return;
+    }
+
+    setSummaryVisible(true);
+    if (!summary || summaryDirty) void generateSummary();
+  };
+
   /* --------------------------------------------------------
       SOCKET SETUP
   -------------------------------------------------------- */
@@ -134,6 +200,7 @@ const StreamViewer: React.FC = () => {
       setMessages((prev) =>
         prev.some((message) => message.id === data.id) ? prev : [...prev, data]
       );
+      setSummaryDirty((wasDirty) => wasDirty || Boolean(summaryRef.current));
     });
 
     socket.on("viewer_count", (count: number) => {
@@ -309,7 +376,40 @@ const StreamViewer: React.FC = () => {
         <div className="bg-[#111] rounded-xl shadow-xl flex flex-col h-[600px] border border-gray-800">
           <div className="p-4 border-b border-gray-800 bg-black/30 backdrop-blur-md text-center">
             <h2 className="text-lg font-semibold">Live Chat</h2>
+            <button
+              type="button"
+              onClick={toggleSummary}
+              className="mt-2 rounded-lg border border-blue-500/50 px-3 py-1.5 text-sm text-blue-300 hover:bg-blue-500/10 disabled:opacity-60"
+            >
+              {summaryLoading
+                ? "Cancel summary"
+                : summaryVisible
+                  ? "Hide summary"
+                  : summaryDirty
+                    ? "Refresh summary"
+                    : summary
+                      ? "Show summary"
+                      : "Summarize chat"}
+            </button>
           </div>
+
+          {summaryVisible && (
+            <section className="mx-3 mt-3 rounded-lg border border-blue-500/30 bg-blue-950/30 p-3">
+              <h3 className="mb-2 text-sm font-semibold text-blue-200">Chat summary</h3>
+              {summaryLoading ? (
+                <p className="text-sm text-gray-300">Summarizing the latest chat messages…</p>
+              ) : summaryError ? (
+                <p role="alert" className="text-sm text-red-300">{summaryError}</p>
+              ) : summary ? (
+                <>
+                  <p className="whitespace-pre-wrap text-sm text-gray-200">{summary}</p>
+                  {summaryDirty && (
+                    <p className="mt-2 text-xs text-gray-400">New chat messages arrived. Refresh to update this summary.</p>
+                  )}
+                </>
+              ) : null}
+            </section>
+          )}
 
           {/* Messages */}
           <div

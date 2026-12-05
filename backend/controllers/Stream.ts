@@ -1,7 +1,9 @@
 import { Request, Response } from "express";
+import { randomUUID } from "node:crypto";
 import  prisma  from "../config/db.config";
 import { v4 as uuidv4 } from "uuid";
 import { redisClient } from "../config/redis";
+import { cancelChatSummaryRequest, requestChatSummary } from "../config/kafka.js";
 export const createStream = async (req: Request, res: Response) => {
   try {
     const userId = (req as any).user.userId;   // from JWT middleware
@@ -158,6 +160,67 @@ export const getMessages = async (req:Request, res:Response) => {
     res.json({ messages });
   } catch (e) {
     res.status(500).json({ error: "Failed to fetch messages" });
+  }
+};
+
+export const summarizeStreamChat = async (req: Request, res: Response) => {
+  const streamId = Number(req.params.id);
+  if (!Number.isSafeInteger(streamId) || streamId <= 0) {
+    return res.status(400).json({ error: "Invalid stream id" });
+  }
+
+  let clientCancelled = false;
+  let requestId: string | undefined;
+  const cancelForClient = () => {
+    clientCancelled = true;
+    if (requestId) cancelChatSummaryRequest(requestId);
+  };
+  req.once("aborted", cancelForClient);
+  res.once("close", () => {
+    if (!res.writableEnded) cancelForClient();
+  });
+
+  try {
+    const raw = await redisClient.lrange(`stream:messages:${streamId}`, -60, -1);
+    const messages = raw
+      .map((entry) => {
+        try {
+          return JSON.parse(entry) as { user?: string; message?: string; moderated?: boolean };
+        } catch {
+          return null;
+        }
+      })
+      .filter(
+        (entry): entry is { user?: string; message?: string; moderated?: boolean } =>
+          Boolean(
+            entry &&
+              typeof entry.message === "string" &&
+              entry.message !== "Deleted by mod" &&
+              !entry.moderated
+          )
+      )
+      .map((entry) => ({
+        user: (entry.user || "Anonymous").slice(0, 80),
+        message: entry.message!.slice(0, 1000),
+      }));
+
+    if (messages.length === 0) {
+      return res.status(400).json({ error: "There are no chat messages to summarize yet" });
+    }
+
+    if (clientCancelled) return;
+    requestId = randomUUID();
+    const summary = await requestChatSummary({ requestId, streamId: String(streamId), messages });
+
+    return res.json({ summary, messageCount: messages.length });
+  } catch (error) {
+    if (clientCancelled) return;
+    console.error("Chat summary error:", error);
+    const message = error instanceof Error ? error.message : "Could not generate the chat summary";
+    const status = message.includes("timed out") ? 504 : 502;
+    return res.status(status).json({ error: message });
+  } finally {
+    if (requestId) cancelChatSummaryRequest(requestId);
   }
 };
 
